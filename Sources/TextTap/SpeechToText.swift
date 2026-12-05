@@ -8,6 +8,14 @@ protocol SpeechToText {
     func transcribe(_ audio: [Float]) async throws -> String
 }
 
+extension TranscriptionConfig {
+    /// Text Whisper reads as if it preceded the recording, which makes the vocabulary's spellings
+    /// more likely. Empty without vocabulary.
+    var prompt: String {
+        vocabulary.isEmpty ? "" : vocabulary.joined(separator: ", ") + "."
+    }
+}
+
 /// Uses `primary`, and `fallback` when `primary` fails for any reason except cancellation.
 struct FallbackSpeechToText: SpeechToText {
     let primary: SpeechToText
@@ -61,6 +69,9 @@ struct RemoteSpeechToText: SpeechToText {
         var fields = [("model", config.remoteModel), ("response_format", "json"), ("temperature", "0")]
         if !config.language.isEmpty {
             fields.append(("language", config.language))
+        }
+        if !config.prompt.isEmpty {
+            fields.append(("prompt", config.prompt))
         }
         for (name, value) in fields {
             body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
@@ -193,10 +204,11 @@ enum Credentials {
 struct LocalSpeechToText: SpeechToText {
     let whisper: Whisper
     let language: String
+    var prompt = ""
 
     func transcribe(_ audio: [Float]) async throws -> String {
         try Task.checkCancellation()
-        return try await whisper.transcribe(audio, language: language)
+        return try await whisper.transcribe(audio, language: language, prompt: prompt)
     }
 }
 
@@ -220,12 +232,19 @@ struct Whisper {
         await kit.preload()
     }
 
-    func transcribe(_ audio: [Float], language: String) async throws -> String {
+    func transcribe(_ audio: [Float], language: String, prompt: String) async throws -> String {
         let kit = try await kit.model()
+        // Whisper tokenizes words with their leading space.
+        let promptTokens = prompt.isEmpty ? nil : kit.tokenizer?.encode(text: " " + prompt)
         // Silero has already found speech in `audio`. Whisper's first-token check treats leading
         // silence as no speech and retries with random sampling, which can drop the whole part.
         // Without VAD chunking, Whisper's seek loop can jump forward on long audio and skip segments.
-        let options = DecodingOptions(language: language, firstTokenLogProbThreshold: nil, chunkingStrategy: .vad)
+        let options = DecodingOptions(
+            language: language,
+            promptTokens: promptTokens,
+            firstTokenLogProbThreshold: nil,
+            chunkingStrategy: .vad
+        )
         let results: [TranscriptionResult] = try await kit.transcribe(audioArray: audio, decodeOptions: options)
         var text = results.map(\.text).joined(separator: " ")
         for artifact in Self.artifacts {

@@ -20,6 +20,7 @@ struct TranscriptionConfig {
     var remoteModel = ""
     var remoteTimeout: TimeInterval = 5
     var apiKeyEnvironment = ""
+    var vocabulary: [String] = []    // Names and terms to recognize, such as projects and brands
 }
 
 struct IndicatorConfig {
@@ -73,6 +74,9 @@ struct Config {
             transcription.remoteTimeout = timeout
         }
         transcription.apiKeyEnvironment = toml.string("transcription", "api_key_env") ?? transcription.apiKeyEnvironment
+        transcription.vocabulary = toml.strings("transcription", "vocabulary")?
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty } ?? transcription.vocabulary
 
         indicator.enabled = toml.bool("indicator", "enabled") ?? indicator.enabled
         indicator.preview = toml.bool("indicator", "preview") ?? indicator.preview
@@ -86,19 +90,29 @@ struct Config {
     }
 }
 
-/// The subset of TOML used by the config file: sections with string, boolean and number values.
+/// The subset of TOML used by the config file: sections with string, boolean, number and
+/// string array values. Arrays may span several lines.
 private struct TOML {
     private var values: [String: String] = [:]  // "section.key" → raw value
 
     init(_ contents: String) {
         var section = ""
+        var array: (key: String, value: String)?  // An array value still missing its closing bracket
         for line in contents.components(separatedBy: .newlines) {
             let line = Self.stripComment(line).trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("["), line.hasSuffix("]") {
+            if var open = array {
+                open.value += " " + line
+                values[open.key] = open.value
+                array = Self.strings(in: open.value) == nil ? open : nil
+            } else if line.hasPrefix("["), line.hasSuffix("]") {
                 section = String(line.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
             } else if let equals = line.firstIndex(of: "=") {
-                let key = line[..<equals].trimmingCharacters(in: .whitespaces)
-                values["\(section).\(key)"] = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+                let key = "\(section).\(line[..<equals].trimmingCharacters(in: .whitespaces))"
+                let value = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+                values[key] = value
+                if value.hasPrefix("["), Self.strings(in: value) == nil {
+                    array = (key, value)
+                }
             }
         }
     }
@@ -119,6 +133,48 @@ private struct TOML {
 
     func number(_ section: String, _ key: String) -> Double? {
         values["\(section).\(key)"].flatMap(Double.init)
+    }
+
+    func strings(_ section: String, _ key: String) -> [String]? {
+        values["\(section).\(key)"].flatMap(Self.strings(in:))
+    }
+
+    /// Parses `["a", "b"]`, allowing a trailing comma. Returns nil unless `value` is a whole
+    /// array of quoted strings.
+    private static func strings(in value: String) -> [String]? {
+        var rest = Substring(value)
+        func skip(_ character: Character) -> Bool {
+            rest = rest.drop { $0.isWhitespace }
+            guard rest.first == character else { return false }
+            rest.removeFirst()
+            return true
+        }
+        guard skip("[") else { return nil }
+        var items: [String] = []
+        while !skip("]") {
+            guard skip("\"") else { return nil }
+            var item = ""
+            var escaped = false
+            while true {
+                guard let character = rest.popFirst() else { return nil }
+                if escaped {
+                    item.append(character)
+                    escaped = false
+                } else if character == "\\" {
+                    escaped = true
+                } else if character == "\"" {
+                    break
+                } else {
+                    item.append(character)
+                }
+            }
+            items.append(item)
+            if !skip(",") {
+                guard skip("]") else { return nil }
+                break
+            }
+        }
+        return rest.allSatisfy(\.isWhitespace) ? items : nil
     }
 
     /// Removes a `#` comment, ignoring `#` inside quoted values such as hex colors.

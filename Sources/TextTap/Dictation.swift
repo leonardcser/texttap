@@ -50,7 +50,10 @@ final class Dictation {
                 self.preview.commit(text, through: time)
                 self.showPreview()
             }
-            recognizer = LiveRecognizer(language: config.transcription.language) { [weak self] words in
+            recognizer = LiveRecognizer(
+                language: config.transcription.language,
+                vocabulary: config.transcription.vocabulary
+            ) { [weak self] words in
                 guard let self, self.session === session else { return }
                 self.preview.update(words)
                 self.showPreview()
@@ -119,7 +122,11 @@ final class Dictation {
     }
 
     private func speechToText() -> SpeechToText {
-        let local = LocalSpeechToText(whisper: whisper, language: config.transcription.language)
+        let local = LocalSpeechToText(
+            whisper: whisper,
+            language: config.transcription.language,
+            prompt: config.transcription.prompt
+        )
         guard config.transcription.remoteEnabled else { return local }
         return FallbackSpeechToText(primary: RemoteSpeechToText(config: config.transcription), fallback: local)
     }

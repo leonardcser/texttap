@@ -14,14 +14,15 @@ final class LiveRecognizer {
     private let samples: AsyncStream<[Float]>.Continuation
     private let task: Task<Void, Never>
 
-    /// `onWords` receives every word recognized so far, each time they change.
-    init(language: String, onWords: @escaping @MainActor ([TimedText]) -> Void) {
+    /// `onWords` receives every word recognized so far, each time they change. `vocabulary`
+    /// makes those names and terms more likely.
+    init(language: String, vocabulary: [String], onWords: @escaping @MainActor ([TimedText]) -> Void) {
         let (stream, samples) = AsyncStream<[Float]>.makeStream()
         self.samples = samples
         task = Task {
             guard #available(macOS 26, *) else { return }
             do {
-                try await Self.recognize(stream, language: language, onWords: onWords)
+                try await Self.recognize(stream, language: language, vocabulary: vocabulary, onWords: onWords)
             } catch {
                 if !Task.isCancelled { print("[TextTap] Live recognition unavailable: \(error)") }
             }
@@ -41,6 +42,7 @@ final class LiveRecognizer {
     private static func recognize(
         _ stream: AsyncStream<[Float]>,
         language: String,
+        vocabulary: [String],
         onWords: @escaping @MainActor ([TimedText]) -> Void
     ) async throws {
         let requested = language.isEmpty ? Locale.current : Locale(identifier: language)
@@ -72,6 +74,11 @@ final class LiveRecognizer {
             return AnalyzerInput(buffer: buffer)
         }
         let analyzer = SpeechAnalyzer(modules: [transcriber])
+        if !vocabulary.isEmpty {
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = vocabulary
+            try await analyzer.setContext(context)
+        }
         try await withTaskCancellationHandler {
             try await analyzer.start(inputSequence: input)
             // Final results replace their volatile versions and time each word; the newest

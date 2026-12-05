@@ -9,7 +9,8 @@ private func remoteTestConfig() -> TranscriptionConfig {
         remoteEnabled: true,
         remoteURL: "https://example.test/transcribe",
         remoteModel: "speech-model",
-        apiKeyEnvironment: "TEST_STT_KEY"
+        apiKeyEnvironment: "TEST_STT_KEY",
+        vocabulary: ["TextTap", "WhisperKit"]
     )
 }
 
@@ -101,6 +102,34 @@ final class TextTapTests: XCTestCase {
         XCTAssertEqual(config.transcription.remoteTimeout, 2)
     }
 
+    func testVocabulary() {
+        var config = Config()
+        XCTAssertEqual(config.transcription.vocabulary, [])
+        XCTAssertEqual(config.transcription.prompt, "")
+        config.load(contents: """
+        [transcription]
+        vocabulary = ["TextTap", "Say \\"hi\\"", "#hash"] # inline
+        """)
+        XCTAssertEqual(config.transcription.vocabulary, ["TextTap", "Say \"hi\"", "#hash"])
+        config.load(contents: """
+        [transcription]
+        vocabulary = [
+          "TextTap",   # app
+          # "skipped",
+          "  WhisperKit ",
+          "",
+        ]
+        language = "fr"
+        """)
+        XCTAssertEqual(config.transcription.vocabulary, ["TextTap", "WhisperKit"])
+        XCTAssertEqual(config.transcription.language, "fr")
+        XCTAssertEqual(config.transcription.prompt, "TextTap, WhisperKit.")
+        for invalid in [#"vocabulary = "TextTap""#, #"vocabulary = ["a" "b"]"#, #"vocabulary = ["a"] x"#] {
+            config.load(contents: "[transcription]\n\(invalid)")
+            XCTAssertEqual(config.transcription.vocabulary, ["TextTap", "WhisperKit"])
+        }
+    }
+
     func testShortcutParsing() {
         let parsed = Hotkey.parse("cmd-shift-m")
         XCTAssertEqual(parsed?.keyCode, 0x2E)
@@ -153,10 +182,11 @@ final class TextTapTests: XCTestCase {
                 }
             }
             let body = String(decoding: data, as: UTF8.self)
-            for field in ["model", "language", "response_format", "temperature", "file"] {
+            for field in ["model", "language", "prompt", "response_format", "temperature", "file"] {
                 XCTAssertTrue(body.contains("name=\"\(field)\""))
             }
             XCTAssertTrue(body.contains(remoteTestConfig().remoteModel))
+            XCTAssertTrue(body.contains("TextTap, WhisperKit."))
             XCTAssertTrue(body.contains("filename=\"recording.wav\""))
             XCTAssertNotNil(data.range(of: RemoteSpeechToText.wav(self.audio)))
             stub.respond(200, #"{"text":"  remote transcript\n"}"#)

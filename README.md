@@ -41,6 +41,20 @@ Customize hotkeys, language, models, and appearance in
 for all settings. Right-click the menu bar icon to reload configuration;
 restart after changing the local model.
 
+### Vocabulary
+
+List project names, brands, and other terms you say often, so they are spelled
+correctly:
+
+```toml
+[transcription]
+vocabulary = ["TextTap", "WhisperKit", "FluidAudio"]
+```
+
+Whisper, the remote server, and the live preview all receive the list. It makes
+these spellings more likely, but it cannot guarantee them. Keep the list short:
+Whisper reads at most about 220 tokens of it.
+
 ### Optional remote transcription
 
 Transcription stays local by default. To use your own OpenAI-compatible STT

@@ -63,6 +63,14 @@ api_key_env = ""
 model = "small.en"
 # Shared language hint. Use "" for automatic language detection.
 language = "en"
+# Names and terms you say often, written as they should appear. Makes these
+# spellings more likely for local Whisper, the remote server, and the live
+# preview. Keep it short: Whisper reads at most about 220 tokens of it.
+# Reload the config from the menu bar icon after you edit it.
+vocabulary = [
+  # "TextTap",
+  # "WhisperKit",
+]
 
 [indicator]
 enabled = true                # Show waveform indicator near cursor
