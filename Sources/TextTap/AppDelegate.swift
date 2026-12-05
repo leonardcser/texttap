@@ -87,13 +87,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func installHotkeyWhenTrusted() {
         let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         guard AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary) else {
+            // Scheduled timers fire on the main run loop.
             Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
-                guard AXIsProcessTrusted() else { return }
-                timer.invalidate()
-                self?.hotkey.install()
+                MainActor.assumeIsolated {
+                    guard AXIsProcessTrusted() else { return }
+                    timer.invalidate()
+                    self?.installHotkey()
+                }
             }
             return
         }
+        installHotkey()
+    }
+
+    private func installHotkey() {
         if !hotkey.install() {
             print("[TextTap] Could not install the hotkey event tap")
         }
