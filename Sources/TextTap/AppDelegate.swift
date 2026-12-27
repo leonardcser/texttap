@@ -23,10 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         showState(.idle)
 
-        hotkey = Hotkey(config: config.hotkey)
-        hotkey.onEvent = { [weak self] in self?.handle($0) }
-        hotkey.capturesEscape = { [weak self] in self?.dictation.state != .idle }
-        hotkey.isPaused = { [weak self] in self?.dictation.state == .transcribing }
+        hotkey = Hotkey(config: config.hotkey) { [weak self] in self?.handle($0) }
 
         AVCaptureDevice.requestAccess(for: .audio) { _ in }
         installHotkeyWhenTrusted()
@@ -39,7 +36,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func makeDictation(_ config: Config) -> Dictation {
         let dictation = Dictation(config: config, whisper: whisper, vad: vad)
-        dictation.onStateChange = { [weak self] in self?.showState($0) }
+        dictation.onStateChange = { [weak self] state in
+            self?.hotkey.update(state: state)
+            self?.showState(state)
+        }
         return dictation
     }
 
@@ -108,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func reloadConfig() {
         Config.reload()
-        hotkey.config = Config.shared.hotkey
+        hotkey.update(config: Config.shared.hotkey)
         if dictation.state == .idle {
             dictation = makeDictation(Config.shared)
         }

@@ -10,33 +10,30 @@ enum HotkeyEvent {
 
 /// Detects the dictation hotkey with a session event tap: a double tap or hold of a
 /// modifier in double-tap mode, or a key binding in shortcut mode.
-final class Hotkey {
-    var config: HotkeyConfig {
-        didSet { parseConfig() }
-    }
-    /// Events are delivered on the main queue.
-    var onEvent: (HotkeyEvent) -> Void = { _ in }
-    /// Escape is swallowed and reported only while this returns true.
-    var capturesEscape: () -> Bool = { false }
-    /// Presses of the dictation modifier are ignored while this returns true.
-    var isPaused: () -> Bool = { false }
+final class Hotkey: NSObject {
+    private var config: HotkeyConfig
+    private var state = DictationState.idle
+    private let onEvent: @MainActor (HotkeyEvent) -> Void
+    private var loop: CFRunLoop?
+    private let stopped = DispatchSemaphore(value: 0)
 
     private static let holdThreshold: TimeInterval = 0.3
     private static let escapeKeyCode: UInt16 = 0x35
 
     private var tap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
     private var keyIsDown = false
     private var usedAsCombo = false
     private var isHolding = false
     private var lastTap: Date?
-    private var holdTimer: DispatchWorkItem?
+    private var holdTimer: Timer?
     // Parsed from `config` once, because the event tap runs for every key event.
     private var modifier: (flag: CGEventFlags, deviceMask: UInt64?)?
     private var shortcut: (keyCode: UInt16, modifiers: CGEventFlags)?
 
-    init(config: HotkeyConfig) {
+    init(config: HotkeyConfig, onEvent: @escaping @MainActor (HotkeyEvent) -> Void) {
         self.config = config
+        self.onEvent = onEvent
+        super.init()
         parseConfig()
     }
 
@@ -46,13 +43,34 @@ final class Hotkey {
         shortcut = Self.parse(config.shortcut)
     }
 
-    var isInstalled: Bool { tap != nil }
+    @MainActor
+    func update(config: HotkeyConfig) {
+        perform {
+            self.reset()
+            self.config = config
+            self.parseConfig()
+        }
+    }
+
+    @MainActor
+    func update(state: DictationState) {
+        perform { self.state = state }
+    }
+
+    // The filter must never wait for the main thread, even during an Accessibility timeout.
+    @MainActor
+    func perform(_ work: @escaping () -> Void) {
+        guard let loop else { return work() }
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode.rawValue, work)
+        CFRunLoopWakeUp(loop)
+    }
 
     /// Installs the event tap; this fails without Accessibility permission.
+    @MainActor
     @discardableResult
     func install() -> Bool {
-        guard tap == nil else { return true }
-        let events: [CGEventType] = [.flagsChanged, .keyDown, .keyUp]
+        guard loop == nil else { return true }
+        let events: [CGEventType] = [.flagsChanged, .keyDown]
         let mask = events.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
@@ -66,23 +84,39 @@ final class Hotkey {
             userInfo: Unmanaged.passUnretained(self).toOpaque()
         ) else { return false }
 
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
         self.tap = tap
-        runLoopSource = source
+        let ready = DispatchSemaphore(value: 0)
+        let thread = Thread(target: self, selector: #selector(runFilter(_:)), object: ready)
+        thread.name = "TextTap.Hotkey"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        ready.wait()
         return true
     }
 
-    func uninstall() {
+    @objc private func runFilter(_ ready: DispatchSemaphore) {
+        let tap = self.tap!
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        loop = CFRunLoopGetCurrent()
+        CFRunLoopAddSource(loop, source, .defaultMode)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode.rawValue) { ready.signal() }
+        CFRunLoopRun()
+        CFMachPortInvalidate(tap)
         reset()
-        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
-        if let runLoopSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes) }
-        tap = nil
-        runLoopSource = nil
+        stopped.signal()
     }
 
-    private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+    @MainActor
+    func uninstall() {
+        guard let loop else { return }
+        CFRunLoopStop(loop)
+        stopped.wait()
+        self.loop = nil
+        tap = nil
+    }
+
+    func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         let pass = Unmanaged.passUnretained(event)
         // macOS disables a tap that times out or is interrupted by user input.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
@@ -92,7 +126,7 @@ final class Hotkey {
         }
 
         let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-        if type == .keyDown, keyCode == Self.escapeKeyCode, capturesEscape() {
+        if type == .keyDown, keyCode == Self.escapeKeyCode, state != .idle {
             emit(.escape)
             return nil
         }
@@ -128,7 +162,7 @@ final class Hotkey {
         switch (pressed, keyIsDown) {
         case (true, false):
             // A stray press while transcribing must not count as the first of a double tap.
-            guard !isPaused() else { return }
+            guard state != .transcribing else { return }
             keyIsDown = true
             usedAsCombo = otherModifiers
             if !usedAsCombo { scheduleHold() }
@@ -173,18 +207,16 @@ final class Hotkey {
 
     private func scheduleHold() {
         cancelHold()
-        let timer = DispatchWorkItem { [weak self] in
+        holdTimer = Timer.scheduledTimer(withTimeInterval: Self.holdThreshold, repeats: false) { [weak self] _ in
             guard let self, self.keyIsDown, !self.usedAsCombo else { return }
             self.isHolding = true
             self.lastTap = nil
-            self.onEvent(.holdBegan)
+            self.emit(.holdBegan)
         }
-        holdTimer = timer
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.holdThreshold, execute: timer)
     }
 
     private func cancelHold() {
-        holdTimer?.cancel()
+        holdTimer?.invalidate()
         holdTimer = nil
     }
 
